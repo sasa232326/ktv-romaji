@@ -1,6 +1,6 @@
 'use strict';
 // 聽音開始（實驗）與錄音的畫面。比對計算在 listen.js 的 Worker 裡。
-const Mic = { stream: null, ctx: null, listening: false, run: 0, timer: 0, rec: null, file: null, notes: [] };
+const Mic = { stream: null, ctx: null, listening: false, run: 0, timer: 0, got: 0, level: 0, rec: null, file: null, notes: [] };
 const earSay = m => { $('earState').textContent = m; };
 const earBar = m => { $('ear').textContent = m; $('ear').hidden = !m; };
 
@@ -66,11 +66,12 @@ async function showEar() {
 async function openMic() {
   if (Mic.stream) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) throw new Error('unsupported');
-  const ctx = new AudioContext();
+  const ctx = new AudioContext();                    // iPhone：一定要在按下按鈕的當下建立，中間不能先等別的事
+  ctx.resume().catch(() => {});
   try {
-    ctx.resume();
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     Mic.ctx = ctx; Mic.stream = stream;
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
     await ctx.audioWorklet.addModule('mic-worklet.js');
     const low = [0, 1].map(() => new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 4500 }));
     const tap = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
@@ -79,6 +80,8 @@ async function openMic() {
     const step = ctx.sampleRate / 11025; let at = 0, prev = 0;
     tap.port.onmessage = ({ data: x }) => {
       if (!Mic.listening) { at = 0; return; }
+      let e = 0; for (const v of x) e += v * v;
+      Mic.got++; Mic.level = Mic.level * 0.9 + e / x.length * 0.1;
       const out = [];
       for (; at < x.length; at += step) { const i = Math.floor(at), f = at - i, a = i ? x[i - 1] : prev; out.push(a + (x[i] - a) * f); }
       at -= x.length; prev = x[x.length - 1];
@@ -93,23 +96,24 @@ function closeMic(force) {
   Mic.ctx?.close(); Mic.stream = Mic.ctx = null;
 }
 const micError = e => earSay(e.name === 'NotAllowedError' ? '沒有麥克風權限。請到瀏覽器設定允許這個網站使用麥克風。'
-  : e.message === 'unsupported' ? '這個瀏覽器不能用麥克風。請用 HTTPS 網址，並更新瀏覽器。' : '麥克風打不開。請關掉其他正在用麥克風的 App 再試。');
+  : e.message === 'ref' ? '找不到匯入的音檔，請重新匯入。' : e.message === 'unsupported' ? '這個瀏覽器不能用麥克風。請用 HTTPS 網址，並更新瀏覽器。' : '麥克風打不開。請關掉其他正在用麥克風的 App 再試。');
 
 // ---------- 聽音開始：認出歌曲位置就起跑，然後關掉麥克風，之後不再校正 ----------
 const GIVE_UP = 90;
 async function startListening() {
-  const s = song, r = await refs.get(s.id);
-  if (!r) return;
-  Mic.listening = true; const run = ++Mic.run;
+  const s = song, run = ++Mic.run;
+  Mic.listening = true; Mic.got = Mic.level = 0;
   earBar('聽音：準備麥克風'); ui(); keepAwake();
-  try { await openMic(); } catch (e) { stopListening(); $('earDlg').open || $('earDlg').showModal(); await showEar(); return micError(e); }
+  let r;
+  try { const mic = openMic(); [r] = await Promise.all([refs.get(s.id), mic]); if (!r) throw new Error('ref'); } catch (e) { stopListening(); $('earDlg').open || $('earDlg').showModal(); await showEar(); return micError(e); }
   if (run !== Mic.run) return closeMic();
   const first = song.lines[firstLine()].t;
   brain().postMessage({ type: 'start', ref: r.ref, until: Math.max(75, first + 30) });
-  earBar('聽音：等前奏…');
+  earBar('聽音：等前奏…'); earNote('開始聽音');
   const began = Date.now();
   Mic.timer = setInterval(() => {
-    if (Date.now() - began > GIVE_UP * 1000) { stopListening(); return earBar('沒認出來，請在第一句開唱時按藍色按鈕'); }
+    if (!Mic.got && Date.now() - began > 4000) { earNote(`沒收到聲音 ${Mic.ctx?.state}`); stopListening(); return earBar('沒收到麥克風的聲音，請再按一次「聽音開始」'); }
+    if (Date.now() - began > GIVE_UP * 1000) { earNote('90 秒沒認出來'); stopListening(); return earBar('沒認出來，請在第一句開唱時按藍色按鈕'); }
     brain().postMessage({ type: 'step', at: Date.now(), run });
   }, 1500);
 }
@@ -118,6 +122,9 @@ function stopListening() {
 }
 function onResult(d) {
   if (d.run !== Mic.run || !Mic.listening) return;
+  const db = Math.round(10 * Math.log10(Mic.level + 1e-12));
+  earNote(`${d.state} 音量 ${db} dB` + (d.pos === undefined ? '' : ` 猜 ${d.pos.toFixed(1)} 秒 把握 ${d.sure.toFixed(2)} 長度 ${d.sec}`));
+  if (d.state !== 'found' && d.state !== 'checking' && db < -60) return earBar('聽音：聲音很小，手機靠近喇叭一點');
   if (d.state !== 'found') return earBar({ wait: '聽音：收音中…', listening: '聽音：還在認…', checking: '聽音：好像認出來了，再確認一下' }[d.state]);
   stopListening();
   seek(Math.max(0, d.pos + (Date.now() - d.at) / 1000)); clock.on = true; holdScroll = 0; keepAwake(); tick(); ui();
@@ -143,7 +150,7 @@ async function startRecording() {
       $('homeSave').hidden = false;
     };
     r.began = Date.now(); Mic.rec = r; Mic.file = null; $('homeSave').hidden = true;
-    Mic.notes = [`歌曲 ${title} (${song.id})`]; earNote(`歌詞位置 ${pos().toFixed(2)} ${clock.on ? '進行中' : '停止'}`);
+    Mic.notes = [`歌曲 ${title} (${song.id})`]; earNote(`歌詞位置 ${pos().toFixed(2)} ${clock.on ? '進行中' : '停止'}，${hasRef ? '已' : '沒有'}匯入 mp3，${Mic.listening ? '正在聽音' : '沒有在聽音'}`);
     r.start(1000); $('recDot').hidden = false; $('earDlg').close();
   } catch (e) { Mic.rec = null; closeMic(); micError(e); }
 }
