@@ -36,8 +36,11 @@ function row(title, sub, onOpen, onDel) {
 function renderRecent() {
   const list = store.all();
   $('recentBox').hidden = !list.length;
-  $('recent').replaceChildren(...list.map(s => row(s.title, s.artist || '自己貼的歌詞', () => open(s), () => { store.del(s.id); renderRecent(); })));
+  $('recent').replaceChildren(...list.map(s => row(s.title, s.artist || '自己貼的歌詞', () => open(s), () => { store.del(s.id); refs.del(s.id); renderRecent(); })));
 }
+
+// 時間軸比歌還長：多半是從別的版本抄來的，後半段會對不上
+const tooLong = r => { const m = (r.syncedLyrics || '').match(/\[(\d+):([\d.]+)\][^\n\[]*\S[^\n\[]*\s*$/); return !!m && +m[1] * 60 + +m[2] > r.duration + 1; };
 
 // 同一首歌常有很多份：只留日文的，依歌曲分組後去掉重複與長度怪異的，行數最常見的排前面
 function rank(list) {
@@ -52,10 +55,10 @@ function rank(list) {
     const mid = g.map(r => r.duration).sort((a, b) => a - b)[g.length >> 1];
     const lines = r => (r.syncedLyrics || r.plainLyrics).split('\n').length;
     const freq = {}; g.forEach(r => { freq[lines(r)] = (freq[lines(r)] || 0) + 1; });
-    const score = r => (r.syncedLyrics ? 1000 : 0) + (Math.abs(r.duration - mid) < 6 ? 100 : 0) + freq[lines(r)];
+    const score = r => (r.syncedLyrics ? 1000 : 0) + (tooLong(r) ? 0 : 300) + (Math.abs(r.duration - mid) < 6 ? 100 : 0) + freq[lines(r)];
     const seen = new Set();
     g.sort((a, b) => score(b) - score(a)).forEach((r, i) => {
-      const k = lines(r) + !!r.syncedLyrics;
+      const k = lines(r) + '|' + !!r.syncedLyrics + tooLong(r);
       if (seen.has(k) || seen.size >= 3) return;
       seen.add(k); out.push({ r, alt: i > 0, n: lines(r), votes: g.length });
     });
@@ -76,7 +79,7 @@ $('search').onsubmit = async e => {
     if (no !== searchNo) return;
     status(found.length ? '' : '沒有找到日文歌詞。試試日文原名、加上歌手，或在下面自己貼歌詞。');
     $('results').replaceChildren(...found.map(({ r, alt, n }) => row(
-      r.trackName, `${r.artistName} · ${mmss(r.duration)} · ${n} 行${r.syncedLyrics ? '' : ' · 沒有時間軸'}${alt ? ' · 其他版本' : ''}`,
+      r.trackName, `${r.artistName} · ${mmss(r.duration)} · ${n} 行${r.syncedLyrics ? '' : ' · 沒有時間軸'}${Romaji.TIMING['lrc' + r.id] ? ' · 時間已修正' : tooLong(r) ? ' · ⚠ 時間軸可能是別的版本' : ''}${alt ? ' · 其他版本' : ''}`,
       () => load('lrc' + r.id, r.trackName, r.artistName, r.syncedLyrics || r.plainLyrics))));
   } catch {
     if (no === searchNo) status('連不上歌詞庫。請檢查網路後再試一次，或開啟唱過的歌。');
@@ -111,18 +114,21 @@ const singable = i => song.lines[i].w.length > 0;
 const firstLine = () => song.lines.findIndex(l => l.w.length);
 
 function open(s) {
+  if (Romaji.TIMING[s.id] && !s.retimed) s = { ...s, lines: Romaji.fixTiming(s.id, s.lines), retimed: true };
   song = s; store.save(s);
   $('home').hidden = true; $('player').hidden = false;
   $('title').textContent = s.artist ? `${s.title} · ${s.artist}` : s.title;
   $('tune').querySelectorAll('[data-nudge], label').forEach(x => { x.hidden = !timed(); });
   $('rate').value = String(s.rate);
+  hasRef = false; earBar('');
   setEdit(false); renderLines(); reset();
+  refs.get(s.id).then(x => { if (song === s) { hasRef = !!x; ui(); } });
   if (history.state?.player !== 1) history.pushState({ player: 1 }, '');
   clearInterval(timer); timer = setInterval(tick, 100);
 }
 
 function close() {
-  clearInterval(timer); clock.on = false; releaseWake();
+  clearInterval(timer); earClose(); clock.on = false; releaseWake();
   $('player').hidden = true; $('home').hidden = false; renderRecent();
 }
 window.onpopstate = () => { if (!$('player').hidden) close(); };
@@ -163,12 +169,13 @@ for (const ev of ['touchmove', 'wheel']) $('lyrics').addEventListener(ev, () => 
 
 function tapLine(i) {
   holdScroll = 0;
-  if (timed()) { seek(song.lines[i].t); clock.on = true; keepAwake(); }
+  if (timed()) { seek(song.lines[i].t); clock.on = true; keepAwake(); if (Mic.listening) stopListening(); }
+  earNote(`點歌詞 第 ${i + 1} 行，歌詞時間 ${song.lines[i].t ?? '-'}`);
   paint(i); ui();
 }
 
 function reset() {
-  clock.on = false; seek(0); holdScroll = 0; paint(-1); ui();
+  clock.on = false; seek(0); holdScroll = 0; paint(-1); if (Mic.listening) stopListening(); ui(); earNote('重來');
 }
 
 function nextSingable(from) { for (let i = from + 1; i < song.lines.length; i++) if (singable(i)) return i; return -1; }
@@ -196,6 +203,9 @@ function ui() {
     const long = n >= 0 && (idx < 0 || song.lines[n].t - song.lines[idx].t > 8);
     hint = n < 0 ? '最後一句' : long && gap > 0 ? `下一句還有 ${Math.ceil(gap)} 秒` : '對不上時，點正在唱的那一句';
   }
+  $('earGo').hidden = !(hasRef && timed() && !clock.on && pos() <= 0);
+  $('earGo').textContent = Mic.listening ? '停止聽' : '聽音開始';
+  if (Mic.listening) hint = '歌開始播就會自動起跑，也可以自己按';
   if (editing) hint = '點要修改的字';
   if ($('play').textContent !== play) $('play').textContent = play;
   if ($('hint').textContent !== hint) $('hint').textContent = hint;
@@ -204,12 +214,12 @@ function ui() {
 $('play').onclick = () => {
   holdScroll = 0;
   if (!timed()) { keepAwake(); const n = nextSingable(idx); if (n >= 0) paint(n); return ui(); }
-  if (clock.on) { clock.pos = pos(); clock.on = false; releaseWake(); return ui(); }
+  if (clock.on) { clock.pos = pos(); clock.on = false; releaseWake(); earNote('暫停'); return ui(); }
   if (pos() <= 0) return tapLine(firstLine());
-  seek(clock.pos); clock.on = true; keepAwake(); ui();
+  seek(clock.pos); clock.on = true; keepAwake(); if (Mic.listening) stopListening(); ui(); earNote('繼續');
 };
 $('restart').onclick = () => { releaseWake(); reset(); };
-$('tune').onclick = e => { const n = e.target.dataset.nudge; if (n) { seek(Math.max(0, pos() + +n)); holdScroll = 0; tick(); } };
+$('tune').onclick = e => { const n = e.target.dataset.nudge; if (n) { seek(Math.max(0, pos() + +n)); holdScroll = 0; earNote(`微調 ${n} 秒`); tick(); } };
 for (let r = 80; r <= 120; r += 2) $('rate').add(new Option(r + '%', String(r / 100)));
 $('rate').onchange = e => { seek(pos()); song.rate = +e.target.value; store.save(song); };
 

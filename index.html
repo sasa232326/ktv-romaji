@@ -22,6 +22,7 @@
   <p id="status" role="status"></p>
   <ul id="results"></ul>
   <section id="recentBox" hidden><h2>唱過的歌</h2><ul id="recent"></ul></section>
+  <button id="homeSave" hidden>儲存剛才的錄音</button>
   <details id="pasteBox">
     <summary>找不到？自己貼歌詞</summary>
     <form id="paste">
@@ -41,14 +42,17 @@
   <div id="lyrics"></div>
   <footer>
     <p id="hint" role="status"></p>
+    <p id="ear" role="status" hidden></p>
     <div id="tune">
       <button data-nudge="-0.5">歌詞慢一點</button>
       <button data-nudge="0.5">歌詞快一點</button>
       <label>速度 <select id="rate" aria-label="速度"></select></label>
       <button id="size">字級</button>
+      <button id="earBtn">聽音 <span id="recDot" hidden>● 錄音中</span></button>
     </div>
     <div id="main">
       <button id="play" class="primary"></button>
+      <button id="earGo" hidden></button>
       <button id="restart">重來</button>
     </div>
   </footer>
@@ -62,8 +66,20 @@
     <div class="row"><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">儲存</button></div>
   </form>
 </dialog>
+<dialog id="earDlg">
+  <h2>聽音開始（實驗）</h2>
+  <p class="note">手機聽前奏，認出來就自動開始捲動，之後照固定速度走。包廂太吵時可能認不出來，還是可以自己按。</p>
+  <p id="earState" role="status"></p>
+  <label id="earPick"><span id="earPickText"></span><input id="earFile" type="file" accept="audio/*,.mp3,.m4a"></label>
+  <h2>現場錄音</h2>
+  <p class="note">錄下包廂的聲音，用來測試準確度。錄音只留在手機，要自己按儲存。</p>
+  <button id="earRec"></button>
+  <button id="earSave">儲存錄音</button>
+  <button id="earClose">關閉</button>
+</dialog>
 <script src="vendor/kuromoji.js"></script>
 <script src="romaji.js"></script>
 <script src="app.js"></script>
+<script src="ear-ui.js"></script>
 </body>
 </html>

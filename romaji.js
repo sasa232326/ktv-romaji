@@ -103,6 +103,16 @@
     return timed.length ? timed.sort((a, b) => a.t - b.t) : plain;
   }
 
-  const api = { kanaToRomaji, toWords, parseLyrics };
+  // 歌詞庫時間軸有錯的歌：drop 是沒唱的句子（從 0 算起，含頭尾），shift 是 [從第幾句開始, 移動幾秒]
+  const TIMING = {
+    lrc42411512: { drop: [40, 55], shift: [[24, -13.8], [56, -69.5]] },   // Bad Apple!! / Ado：原本是較長版本的時間
+  };
+  function fixTiming(id, lines) {
+    const f = TIMING[id];
+    if (!f) return lines;
+    return lines.map((l, i) => ({ ...l, t: l.t + (f.shift.findLast(([from]) => i >= from)?.[1] || 0) })).filter((_, i) => i < f.drop[0] || i > f.drop[1]);
+  }
+
+  const api = { kanaToRomaji, toWords, parseLyrics, fixTiming, TIMING };
   if (typeof module !== 'undefined') module.exports = api; else root.Romaji = api;
 })(this);
