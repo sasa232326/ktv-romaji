@@ -247,7 +247,11 @@ async function keepAwake() {
 }
 function releaseWake() { wake?.release(); wake = null; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('player').hidden && (clock.on || !timed())) keepAwake(); });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+const warm = () => tokenizer().catch(() => {});      // 先備好字典；等離線功能接手後再抓，才會存起來
+if ('serviceWorker' in navigator) {
+  if (navigator.serviceWorker.controller) warm(); else navigator.serviceWorker.addEventListener('controllerchange', warm, { once: true });
+  navigator.serviceWorker.register('sw.js').catch(warm);
+} else warm();
 
 if (history.state?.player) history.replaceState(null, '');
 renderRecent();
